@@ -102,6 +102,26 @@ function isImageFile(file) {
   return /\.(jpe?g|png|webp|gif|bmp|tiff?)$/i.test(file.name);
 }
 
+function normalizeFolderPath(rawPath) {
+  if (!rawPath) return "";
+  return rawPath
+    .replace(/\\/g, '/')
+    .split('/')
+    .map(p => p.trim())
+    .filter(p => p && p !== '.' && p !== '..')
+    .join('/');
+}
+
+function getOrCreateZipFolder(rootZip, relativePath) {
+  const clean = normalizeFolderPath(relativePath);
+  if (!clean) return rootZip;
+  let target = rootZip;
+  for (const part of clean.split('/')) {
+    target = target.folder(part);
+  }
+  return target;
+}
+
 function cloneStateForCopy(srcState) {
   return {
     ...srcState,
@@ -185,9 +205,9 @@ folderInput.addEventListener('change', (e) => {
   e.target.value = '';
   if (!files.length) return showToast("No image files found in folder.");
   const items = files.map(file => {
-    const rel = file.webkitRelativePath || "";
+    const rel = (file.webkitRelativePath || "").replace(/\\/g, '/').replace(/^\/+/, '');
     const lastSlash = rel.lastIndexOf('/');
-    const dirPath = lastSlash !== -1 ? rel.substring(0, lastSlash) : "";
+    const dirPath = lastSlash !== -1 ? normalizeFolderPath(rel.substring(0, lastSlash)) : "";
     return { file, relativePath: dirPath };
   });
   appendLoadedItems(items);
@@ -255,7 +275,10 @@ async function handleDroppedDataTransfer(dataTransfer) {
   } else if (dataTransfer.files && dataTransfer.files.length > 0) {
     const files = Array.from(dataTransfer.files).filter(isImageFile);
     for (const file of files) {
-      collected.push({ file, relativePath: "" });
+      const rel = (file.webkitRelativePath || "").replace(/\\/g, '/').replace(/^\/+/, '');
+      const lastSlash = rel.lastIndexOf('/');
+      const dirPath = lastSlash !== -1 ? normalizeFolderPath(rel.substring(0, lastSlash)) : "";
+      collected.push({ file, relativePath: dirPath });
     }
   }
 
@@ -272,7 +295,27 @@ function traverseFileTree(entry, collected, currentPath) {
       entry.file(
         (file) => {
           if (isImageFile(file)) {
-            collected.push({ file, relativePath: currentPath });
+            let folderPath = normalizeFolderPath(currentPath);
+
+            // Fallback 1: entry.fullPath (e.g. "/FolderA/Sub1/page1.jpg")
+            if (!folderPath && entry.fullPath) {
+              const normFull = entry.fullPath.replace(/\\/g, '/').replace(/^\/+/, '');
+              const lastSlash = normFull.lastIndexOf('/');
+              if (lastSlash !== -1) {
+                folderPath = normalizeFolderPath(normFull.substring(0, lastSlash));
+              }
+            }
+
+            // Fallback 2: file.webkitRelativePath
+            if (!folderPath && file.webkitRelativePath) {
+              const normRel = file.webkitRelativePath.replace(/\\/g, '/').replace(/^\/+/, '');
+              const lastSlash = normRel.lastIndexOf('/');
+              if (lastSlash !== -1) {
+                folderPath = normalizeFolderPath(normRel.substring(0, lastSlash));
+              }
+            }
+
+            collected.push({ file, relativePath: folderPath });
           }
           resolve();
         },
@@ -287,7 +330,6 @@ function traverseFileTree(entry, collected, currentPath) {
         dirReader.readEntries(
           async (batch) => {
             if (batch.length === 0) {
-              // Sort directory entries naturally so pages load in order
               allEntries.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
               for (const child of allEntries) {
                 await traverseFileTree(child, collected, nextPath);
@@ -330,7 +372,6 @@ function appendLoadedItems(newItems) {
     currentIdx = 0;
     activeFolderFilter = '__ALL__';
   } else {
-    // Keep current view unless a filter hides new items; jump to first new folder if user was viewing All
     currentIdx = firstNewIdx;
     if (activeFolderFilter !== '__ALL__' && activeFolderFilter !== newItems[0].relativePath) {
       activeFolderFilter = newItems[0].relativePath;
@@ -369,7 +410,7 @@ function showToast(message) {
   notification.innerText = message;
   notification.style.display = 'block';
   clearTimeout(showToast._timer);
-  showToast._timer = setTimeout(() => { notification.style.display = 'none'; }, 2800);
+  showToast._timer = setTimeout(() => { notification.style.display = 'none'; }, 3000);
 }
 
 function getFolderSummary() {
@@ -1243,22 +1284,21 @@ document.getElementById('downloadBtn').addEventListener('click', async () => {
           const lastDotIdx = fName.lastIndexOf('.');
           const originalName = lastDotIdx !== -1 ? fName.substring(0, lastDotIdx) : fName;
           
-          // Preserve exact folder/subfolder hierarchy inside the ZIP
-          const baseZipPath = item.relativePath
-            ? `${item.relativePath}/${originalName}.${extension}`
-            : `${originalName}.${extension}`;
+          // Explicitly create nested JSZip folder structure
+          const cleanDir = normalizeFolderPath(item.relativePath);
+          const targetFolder = getOrCreateZipFolder(zip, cleanDir);
 
-          let finalZipPath = baseZipPath;
+          let finalFileName = `${originalName}.${extension}`;
+          let fullKey = cleanDir ? `${cleanDir}/${finalFileName}` : finalFileName;
           let dupCounter = 1;
-          while (usedPaths.has(finalZipPath)) {
-            finalZipPath = item.relativePath
-              ? `${item.relativePath}/${originalName}_${dupCounter}.${extension}`
-              : `${originalName}_${dupCounter}.${extension}`;
+          while (usedPaths.has(fullKey)) {
+            finalFileName = `${originalName}_${dupCounter}.${extension}`;
+            fullKey = cleanDir ? `${cleanDir}/${finalFileName}` : finalFileName;
             dupCounter++;
           }
-          usedPaths.add(finalZipPath);
+          usedPaths.add(fullKey);
 
-          zip.file(finalZipPath, base64Data, { base64: true });
+          targetFolder.file(finalFileName, base64Data, { base64: true, createFolders: true });
           resolve();
         };
         tempImg.onerror = () => resolve();
@@ -1275,12 +1315,16 @@ document.getElementById('downloadBtn').addEventListener('click', async () => {
   requestRender();
   showToast("Finalizing archive...");
   
+  const folderCount = new Set(imageQueue.map(i => normalizeFolderPath(i.relativePath)).filter(Boolean)).size;
+
   zip.generateAsync({ type: "blob" }).then(function(content) {
       const dlLink = document.createElement('a');
       dlLink.download = `${exportZipName}.zip`;
       dlLink.href = URL.createObjectURL(content);
       document.body.appendChild(dlLink); dlLink.click(); document.body.removeChild(dlLink);
-      showToast("Export complete.");
+      showToast(folderCount > 0
+        ? `Exported ${totalCount} files in ${folderCount} folder(s).`
+        : `Exported ${totalCount} files.`);
   });
 });
 
