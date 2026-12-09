@@ -443,14 +443,6 @@
       <!-- DATA CARD: EXPORT -->
       <div class="card">
         <h3>Export Settings</h3>
-        <div class="label-row"><span>Export Mode</span></div>
-        <div class="toggle-group">
-          <input type="radio" id="exportModeBatch" name="exportMode" value="batch" checked>
-          <label for="exportModeBatch">Batch (ZIP)</label>
-          <input type="radio" id="exportModeSingle" name="exportMode" value="single">
-          <label for="exportModeSingle">Single Image</label>
-        </div>
-        <div class="label-row"><span>Format</span></div>
         <div class="toggle-group">
           <input type="radio" id="jpeg" name="format" value="image/jpeg">
           <label for="jpeg">JPEG</label>
@@ -540,16 +532,16 @@
           <li><strong>Manual Sliders:</strong> Fine-tune Sharpen, Brightness, Contrast, Saturation, Exposure, Temperature, and Tint.</li>
         </ul>
 
-        <h3>6. Exporting</h3>
+        <h3>6. Exporting the Batch</h3>
         <ul>
-          <li><strong>Batch (ZIP):</strong> Processes every queued image and preserves the exact folder and subfolder hierarchy inside the downloaded ZIP.</li>
-          <li><strong>Single Image:</strong> Downloads only the currently active image directly in your chosen format and resolution without creating a ZIP archive.</li>
+          <li><strong>Exact Folder Structure:</strong> All processed images are automatically zipped into the exact same folder and subfolder hierarchy you imported.</li>
+          <li><strong>Format &amp; Resize:</strong> Choose JPEG, WEBP, or PNG and adjust dimensions or keep original resolution.</li>
         </ul>
       </div>
     </div>
   </div>
 
   <!-- CACHE BUSTER SCRIPT TAG -->
-  <script src="app.js?v=12"></script>
+  <script src="app.js?v=11"></script>
 </body>
 </html>
