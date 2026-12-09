@@ -62,6 +62,7 @@ const canvas = document.getElementById('editorCanvas');
 const ctx = canvas.getContext('2d', { willReadFrequently: true });
 const notification = document.getElementById('notification');
 const progressText = document.getElementById('batchProgress');
+const downloadBtn = document.getElementById('downloadBtn');
 
 const zoomReadout = document.getElementById('zoomReadout');
 const zoomInBtn = document.getElementById('zoomInBtn');
@@ -160,6 +161,21 @@ function updateExportZipName() {
     exportZipName = "BatchExport";
   }
 }
+
+function getSelectedExportMode() {
+  const checked = document.querySelector('input[name="exportMode"]:checked');
+  return checked ? checked.value : 'batch';
+}
+
+function syncExportButtonLabel() {
+  const mode = getSelectedExportMode();
+  downloadBtn.innerText = mode === 'single' ? 'Export Single Image' : 'Export Batch (ZIP)';
+}
+
+document.querySelectorAll('input[name="exportMode"]').forEach(radio => {
+  radio.addEventListener('change', syncExportButtonLabel);
+});
+syncExportButtonLabel();
 
 function syncResizeUI() {
   const isNoResize = noResize.checked;
@@ -1236,77 +1252,128 @@ function drawImage(overrideState = null, forceCropView = false) {
   ctx.drawImage(render, 0, 0);
 }
 
-document.getElementById('downloadBtn').addEventListener('click', async () => {
+function renderFileToExportCanvas(file, state, resizeCfg) {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const tempImg = new Image();
+      tempImg.onload = () => {
+        const highResCanvas = generateProcessedCanvas(tempImg, state, false);
+
+        let targetW = highResCanvas.width;
+        let targetH = highResCanvas.height;
+        const aspect = targetW / targetH;
+
+        if (!resizeCfg.isNoResize) {
+          if (resizeCfg.isAutoW && !resizeCfg.isAutoH && resizeCfg.inputH) {
+            targetH = resizeCfg.inputH;
+            targetW = targetH * aspect;
+          } else if (resizeCfg.isAutoH && !resizeCfg.isAutoW && resizeCfg.inputW) {
+            targetW = resizeCfg.inputW;
+            targetH = targetW / aspect;
+          } else if (!resizeCfg.isAutoW && !resizeCfg.isAutoH && resizeCfg.inputW && resizeCfg.inputH) {
+            targetW = resizeCfg.inputW;
+            targetH = resizeCfg.inputH;
+          }
+        }
+
+        const exportCanvas = document.createElement('canvas');
+        exportCanvas.width = Math.round(targetW);
+        exportCanvas.height = Math.round(targetH);
+        exportCanvas.getContext('2d').drawImage(
+          highResCanvas,
+          0, 0, highResCanvas.width, highResCanvas.height,
+          0, 0, exportCanvas.width, exportCanvas.height
+        );
+
+        resolve(exportCanvas);
+      };
+      tempImg.onerror = () => resolve(null);
+      tempImg.src = event.target.result;
+    };
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(file);
+  });
+}
+
+downloadBtn.addEventListener('click', async () => {
   if (!imageQueue || imageQueue.length === 0) return showToast("Queue empty.");
 
+  const exportMode = getSelectedExportMode();
+  const activeFormat = document.querySelector('input[name="format"]:checked').value;
+  const extension = activeFormat.split('/')[1];
+  const qVal = parseFloat(document.getElementById('quality').value) / 100;
+
+  const resizeCfg = {
+    isAutoW: autoWidth.checked,
+    isAutoH: autoHeight.checked,
+    isNoResize: noResize.checked,
+    inputW: parseFloat(resizeWidth.value),
+    inputH: parseFloat(resizeHeight.value)
+  };
+
+  /* SINGLE IMAGE EXPORT */
+  if (exportMode === 'single') {
+    const item = imageQueue[currentIdx];
+    const fName = item.file.name;
+    const lastDotIdx = fName.lastIndexOf('.');
+    const originalName = lastDotIdx !== -1 ? fName.substring(0, lastDotIdx) : fName;
+    const outFileName = `${originalName}.${extension}`;
+
+    showToast(`Exporting ${outFileName}...`);
+    const exportCanvas = await renderFileToExportCanvas(item.file, imageStates[currentIdx], resizeCfg);
+    if (!exportCanvas) return showToast("Failed to export image.");
+
+    exportCanvas.toBlob((blob) => {
+      if (!blob) return showToast("Failed to encode image.");
+      const url = URL.createObjectURL(blob);
+      const dlLink = document.createElement('a');
+      dlLink.download = outFileName;
+      dlLink.href = url;
+      document.body.appendChild(dlLink);
+      dlLink.click();
+      document.body.removeChild(dlLink);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast(`Exported ${outFileName}.`);
+    }, activeFormat, qVal);
+    return;
+  }
+
+  /* BATCH (ZIP) EXPORT */
   const totalCount = imageQueue.length;
   showToast(`Exporting ${totalCount} files...`);
   
   const zip = new JSZip(); 
   const usedPaths = new Set();
-  const activeFormat = document.querySelector('input[name="format"]:checked').value;
-  const extension = activeFormat.split('/')[1];
-  const qVal = parseFloat(document.getElementById('quality').value) / 100;
-  
-  const isAutoW = autoWidth.checked; const isAutoH = autoHeight.checked;
-  const isNoResize = noResize.checked;
-  const inputW = parseFloat(resizeWidth.value); const inputH = parseFloat(resizeHeight.value);
 
   for (let i = 0; i < totalCount; i++) {
     progressText.innerText = `Exporting ${i + 1} of ${totalCount}...`;
     const item = imageQueue[i];
+    const exportCanvas = await renderFileToExportCanvas(item.file, imageStates[i], resizeCfg);
+    if (!exportCanvas) continue;
 
-    await new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const tempImg = new Image();
-        tempImg.onload = () => {
-          
-          const highResCanvas = generateProcessedCanvas(tempImg, imageStates[i], false);
-          
-          let targetW = highResCanvas.width; let targetH = highResCanvas.height;
-          const aspect = targetW / targetH;
+    const dataURL = exportCanvas.toDataURL(activeFormat, qVal);
+    const base64Data = dataURL.split(',')[1];
+    
+    const fName = item.file.name;
+    const lastDotIdx = fName.lastIndexOf('.');
+    const originalName = lastDotIdx !== -1 ? fName.substring(0, lastDotIdx) : fName;
+    
+    // Explicitly create nested JSZip folder structure
+    const cleanDir = normalizeFolderPath(item.relativePath);
+    const targetFolder = getOrCreateZipFolder(zip, cleanDir);
 
-          if (!isNoResize) {
-            if (isAutoW && !isAutoH && inputH) { targetH = inputH; targetW = targetH * aspect; } 
-            else if (isAutoH && !isAutoW && inputW) { targetW = inputW; targetH = targetW / aspect; } 
-            else if (!isAutoW && !isAutoH && inputW && inputH) { targetW = inputW; targetH = inputH; }
-          }
+    let finalFileName = `${originalName}.${extension}`;
+    let fullKey = cleanDir ? `${cleanDir}/${finalFileName}` : finalFileName;
+    let dupCounter = 1;
+    while (usedPaths.has(fullKey)) {
+      finalFileName = `${originalName}_${dupCounter}.${extension}`;
+      fullKey = cleanDir ? `${cleanDir}/${finalFileName}` : finalFileName;
+      dupCounter++;
+    }
+    usedPaths.add(fullKey);
 
-          const exportCanvas = document.createElement('canvas');
-          exportCanvas.width = Math.round(targetW); exportCanvas.height = Math.round(targetH);
-          exportCanvas.getContext('2d').drawImage(highResCanvas, 0, 0, highResCanvas.width, highResCanvas.height, 0, 0, targetW, targetH);
-          
-          const dataURL = exportCanvas.toDataURL(activeFormat, qVal);
-          const base64Data = dataURL.split(',')[1];
-          
-          const fName = item.file.name;
-          const lastDotIdx = fName.lastIndexOf('.');
-          const originalName = lastDotIdx !== -1 ? fName.substring(0, lastDotIdx) : fName;
-          
-          // Explicitly create nested JSZip folder structure
-          const cleanDir = normalizeFolderPath(item.relativePath);
-          const targetFolder = getOrCreateZipFolder(zip, cleanDir);
-
-          let finalFileName = `${originalName}.${extension}`;
-          let fullKey = cleanDir ? `${cleanDir}/${finalFileName}` : finalFileName;
-          let dupCounter = 1;
-          while (usedPaths.has(fullKey)) {
-            finalFileName = `${originalName}_${dupCounter}.${extension}`;
-            fullKey = cleanDir ? `${cleanDir}/${finalFileName}` : finalFileName;
-            dupCounter++;
-          }
-          usedPaths.add(fullKey);
-
-          targetFolder.file(finalFileName, base64Data, { base64: true, createFolders: true });
-          resolve();
-        };
-        tempImg.onerror = () => resolve();
-        tempImg.src = event.target.result;
-      };
-      reader.onerror = () => resolve();
-      reader.readAsDataURL(item.file);
-    });
+    targetFolder.file(finalFileName, base64Data, { base64: true, createFolders: true });
   }
 
   const activeItem = imageQueue[currentIdx];
@@ -1318,10 +1385,12 @@ document.getElementById('downloadBtn').addEventListener('click', async () => {
   const folderCount = new Set(imageQueue.map(i => normalizeFolderPath(i.relativePath)).filter(Boolean)).size;
 
   zip.generateAsync({ type: "blob" }).then(function(content) {
+      const url = URL.createObjectURL(content);
       const dlLink = document.createElement('a');
       dlLink.download = `${exportZipName}.zip`;
-      dlLink.href = URL.createObjectURL(content);
+      dlLink.href = url;
       document.body.appendChild(dlLink); dlLink.click(); document.body.removeChild(dlLink);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       showToast(folderCount > 0
         ? `Exported ${totalCount} files in ${folderCount} folder(s).`
         : `Exported ${totalCount} files.`);
