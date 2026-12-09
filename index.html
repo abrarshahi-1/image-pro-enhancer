@@ -61,6 +61,30 @@
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; display: flex; height: 100vh; background: var(--bg-app); color: var(--text-main); overflow: hidden; font-size: 13px; }
 
+    /* FULL-WINDOW DRAG & DROP OVERLAY */
+    #drop-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(193, 220, 179, 0.88);
+      border: 4px dashed #2e7d32;
+      z-index: 2000;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+    }
+    #drop-overlay.visible { display: flex; }
+    .drop-overlay-box {
+      background: #ffffff;
+      border: 1px solid #93ba8f;
+      border-radius: 10px;
+      padding: 28px 40px;
+      text-align: center;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.15);
+    }
+    .drop-overlay-box h2 { font-size: 20px; margin-bottom: 8px; color: var(--text-main); }
+    .drop-overlay-box p { font-size: 13px; color: var(--text-muted); }
+
     /* LEFT: INFO PANEL */
     #side-panel { width: 300px; flex-shrink: 0; background: var(--bg-app); border-right: 1px solid var(--border-color); display: flex; flex-direction: column; height: 100%; z-index: 10; padding: 16px; overflow-y: auto; }
     .app-intro { padding: 16px; border-bottom: 1px solid var(--border-color); display: flex; flex-direction: column; justify-content: center; background: var(--bg-card); border-radius: var(--radius); margin-bottom: 16px; border: 1px solid var(--border-color); }
@@ -87,8 +111,78 @@
     #zoom-controls button:hover { opacity: 0.7; }
     #zoomReadout { font-size: 12px; font-weight: 600; min-width: 45px; text-align: center; color: var(--text-main); user-select: none; font-variant-numeric: tabular-nums; }
 
-    #canvas-container { flex: 1; display: flex; justify-content: center; align-items: center; padding: 30px; overflow: hidden; cursor: grab; background-image: radial-gradient(#d6d9df 1px, transparent 1px); background-size: 24px 24px; }
+    #canvas-container { flex: 1; display: flex; justify-content: center; align-items: center; padding: 30px; overflow: hidden; cursor: grab; background-image: radial-gradient(#d6d9df 1px, transparent 1px); background-size: 24px 24px; position: relative; }
     canvas { max-width: 100%; max-height: 100%; box-shadow: 0 10px 40px rgba(0,0,0,0.1); background: #fff; transform-origin: center center; border: 1px solid var(--border-color); }
+
+    /* SUBFOLDER NAVIGATION BAR */
+    #folder-bar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 24px;
+      background: #f4f6f9;
+      border-top: 1px solid var(--border-color);
+      z-index: 6;
+    }
+    #folder-bar.visible { display: flex; }
+    #folder-pills {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      flex: 1;
+      padding-bottom: 2px;
+    }
+    #folder-pills::-webkit-scrollbar { height: 5px; }
+    #folder-pills::-webkit-scrollbar-thumb { background: #bdc1c6; border-radius: 3px; }
+    .folder-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 14px;
+      border: 1px solid var(--border-color);
+      background: var(--bg-card);
+      color: var(--text-main);
+      font-size: 12px;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: all 0.15s;
+    }
+    .folder-pill:hover { background: #e9eef5; }
+    .folder-pill.active {
+      background: var(--btn-green);
+      border-color: #93ba8f;
+      font-weight: 700;
+    }
+    .folder-pill-remove {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      font-size: 10px;
+      line-height: 1;
+      background: rgba(0,0,0,0.08);
+      color: var(--text-main);
+    }
+    .folder-pill-remove:hover { background: var(--btn-red); }
+    #clearQueueBtn {
+      padding: 4px 10px;
+      border-radius: 4px;
+      border: 1px solid #e5b5b5;
+      background: var(--btn-red);
+      color: var(--text-main);
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    #clearQueueBtn:hover { filter: brightness(0.95); }
 
     #thumbnail-strip { height: 100px; background: var(--bg-app); border-top: 1px solid var(--border-color); display: flex; overflow-x: auto; padding: 12px 24px; gap: 12px; box-shadow: inset 0 4px 6px -1px rgba(0,0,0,0.02); z-index: 5; }
     #thumbnail-strip::-webkit-scrollbar { height: 6px; }
@@ -149,7 +243,7 @@
     .check-label input[type="checkbox"] { accent-color: #777; cursor: pointer; }
 
     .batch-strip { padding: 16px; background: var(--bg-app); border-top: 1px solid var(--border-color); }
-    .batch-count { font-size: 12px; margin-bottom: 10px; color: var(--text-main); text-align: center; }
+    .batch-count { font-size: 12px; margin-bottom: 10px; color: var(--text-main); text-align: center; word-break: break-word; }
     
     #notification { position: absolute; top: 60px; right: 380px; background: var(--bg-card); color: var(--text-main); border: 1px solid var(--border-color); padding: 8px 16px; border-radius: var(--radius); font-size: 13px; font-weight: bold; display: none; z-index: 100; box-shadow: 0 4px 12px rgba(0,0,0,0.1); }
 
@@ -167,6 +261,14 @@
   </style>
 </head>
 <body>
+
+  <!-- FULL-WINDOW DROP OVERLAY -->
+  <div id="drop-overlay" aria-hidden="true">
+    <div class="drop-overlay-box">
+      <h2>Drop Files or Folders Here</h2>
+      <p>Supports multiple folders and nested subfolders. Existing folders stay in your batch queue.</p>
+    </div>
+  </div>
 
   <!-- LEFT: INFO PANEL -->
   <aside id="side-panel" aria-label="Advertisements and Information">
@@ -206,6 +308,13 @@
     </header>
     
     <section id="canvas-container" aria-label="Image Editor Canvas"><canvas id="editorCanvas"></canvas></section>
+
+    <!-- SUBFOLDER NAVIGATION BAR -->
+    <section id="folder-bar" aria-label="Loaded Folders">
+      <div id="folder-pills"></div>
+      <button id="clearQueueBtn" title="Clear all loaded files and folders">Clear Queue</button>
+    </section>
+
     <section id="thumbnail-strip" aria-label="Batch Image Queue"></section>
     <div id="notification" aria-live="polite">Ready</div>
   </main>
@@ -217,8 +326,8 @@
     <div id="sticky-import">
       <div class="card" style="padding: 12px;">
         <div style="display: flex; gap: 8px;">
-          <button id="importBtn" class="btn import-btn" style="flex:1;" title="Drag & Drop Files Here">Choose File</button>
-          <button id="importFolderBtn" class="btn import-btn" style="flex:1;" title="Drag & Drop Folder Here">Choose Folder</button>
+          <button id="importBtn" class="btn import-btn" style="flex:1;" title="Click or Drop Files Anywhere">Add Files</button>
+          <button id="importFolderBtn" class="btn import-btn" style="flex:1;" title="Click or Drop Folders Anywhere">Add Folder</button>
         </div>
         <input type="file" id="fileInput" multiple accept="image/*" style="display:none;" aria-hidden="true">
         <input type="file" id="folderInput" webkitdirectory directory multiple accept="image/*" style="display:none;" aria-hidden="true">
@@ -230,9 +339,10 @@
       <!-- DATA CARD: TARGET -->
       <div class="card">
         <h3>Apply Target</h3>
-        <div style="display: flex; gap: 8px;">
-          <button id="modeIndividualBtn" class="btn active-btn" style="flex:1;">Active Image</button>
-          <button id="modeAllBtn" class="btn" style="flex:1;">All Images</button>
+        <div style="display: flex; gap: 6px;">
+          <button id="modeIndividualBtn" class="btn active-btn" style="flex:1; padding: 8px 6px;">Active</button>
+          <button id="modeFolderBtn" class="btn" style="flex:1; padding: 8px 6px;">Current Folder</button>
+          <button id="modeAllBtn" class="btn" style="flex:1; padding: 8px 6px;">All Images</button>
         </div>
       </div>
 
@@ -250,7 +360,7 @@
         <button id="resetWbBtn" class="btn danger-btn" style="margin-top: 8px;">Reset White Balance</button>
       </div>
 
-      <!-- DATA CARD: COLOR CHANNELS (Restored) -->
+      <!-- DATA CARD: COLOR CHANNELS -->
       <div class="card">
         <h3>Color Channels</h3>
         <div class="control-group">
@@ -388,50 +498,50 @@
         <button id="closeModalBtn" class="close-btn" aria-label="Close Manual">&times;</button>
       </div>
       <div class="modal-body">
-        <h3>1. Getting Started</h3>
+        <h3>1. Getting Started &amp; Multi-Folder Workflow</h3>
         <ul>
-          <li><strong>Importing Files:</strong> Click or drag-and-drop into <em>Choose File</em> for single images, or <em>Choose Folder</em> to ingest an entire directory.</li>
-          <li><strong>Removing Images:</strong> Hover over any thumbnail in the bottom strip and click the <em>✕</em> icon to remove it.</li>
-          <li><strong>Apply Target:</strong> Selecting <em>All Images</em> instantly clones your slider settings, white balance, and crop coordinates across the entire batch queue.</li>
+          <li><strong>Drag &amp; Drop Anywhere:</strong> Drop single images, multiple files, or multiple folders directly onto the main window.</li>
+          <li><strong>Adding Multiple Folders:</strong> Each new folder or subfolder you add is appended to the queue and tracked in the Folder Bar above the thumbnails.</li>
+          <li><strong>Switching Subfolders:</strong> Click any folder pill in the Folder Bar to view and edit its pages.</li>
+          <li><strong>Apply Target:</strong> Choose <em>Active</em> for the current page, <em>Current Folder</em> to apply changes to every page in the active subfolder, or <em>All Images</em> to sync across the entire batch.</li>
         </ul>
         
         <h3>2. Memory Presets</h3>
         <ul>
           <li><strong>Save:</strong> Click to store your exact current slider adjustments and white balance math securely in your browser's local memory.</li>
-          <li><strong>Load Settings:</strong> Applies your saved preset instantly. Combined with "All Images", this is the fastest way to process a new batch of documents.</li>
+          <li><strong>Load Settings:</strong> Applies your saved preset instantly to your active target.</li>
         </ul>
         
         <h3>3. White Balance (Color Neutralization)</h3>
         <ul>
-          <li><strong>Pick White (Eyedropper):</strong> Click this tool, then click any area of the image that should be pure white. The engine averages a 5x5 pixel grid around your click to calculate the perfect offset.</li>
-          <li><strong>Auto Correct:</strong> Mathematically analyzes the image to automatically strip away blue or yellow color casts.</li>
-          <li><strong>Color Channels:</strong> If the eyedropper pushes a dark spot too far into the red spectrum, use the new Red/Green/Blue channel sliders to manually pull back the specific blowout.</li>
+          <li><strong>Pick White (Eyedropper):</strong> Click this tool, then click any area of the image that should be pure white. The engine averages a 5x5 pixel grid around your click to calculate the offset.</li>
+          <li><strong>Auto Correct:</strong> Mathematically analyzes the image to strip away blue or yellow color casts.</li>
+          <li><strong>Color Channels:</strong> Use the Red/Green/Blue sliders to manually pull back any leftover color cast.</li>
         </ul>
 
-        <h3>4. Geometry (Deskew & Cropping)</h3>
+        <h3>4. Geometry (Deskew &amp; Cropping)</h3>
         <ul>
           <li><strong>Perspective Crop:</strong> Drag the corner handles to match a skewed document. Click <em>Apply Crop</em> to warp the selection flat.</li>
           <li><strong>Auto Deskew:</strong> Automatically straightens crooked scans up to ±12 degrees.</li>
         </ul>
 
-        <h3>5. Enhancements & Adjustments</h3>
+        <h3>5. Enhancements &amp; Adjustments</h3>
         <ul>
-          <li><strong>Auto Levels:</strong> Instantly snaps brightness and contrast to optimal legibility levels.</li>
-          <li><strong>Auto Sharpen:</strong> Applies a 25% calculated matrix to enhance edge contrast for faded ink.</li>
+          <li><strong>Auto Levels:</strong> Snaps brightness and contrast to optimal legibility levels.</li>
+          <li><strong>Auto Sharpen:</strong> Applies a 25% sharpening matrix to enhance faded ink.</li>
           <li><strong>Manual Sliders:</strong> Fine-tune Sharpen, Brightness, Contrast, Saturation, Exposure, Temperature, and Tint.</li>
         </ul>
 
         <h3>6. Exporting the Batch</h3>
         <ul>
-          <li><strong>Format Selection:</strong> Choose between JPEG, WEBP, and PNG.</li>
-          <li><strong>Resize Settings:</strong> Check "Do Not Resize" to export raw files, or use the custom width/height tools.</li>
-          <li><strong>Export Batch:</strong> Compresses the processed queue into a single downloadable ZIP archive.</li>
+          <li><strong>Exact Folder Structure:</strong> All processed images are automatically zipped into the exact same folder and subfolder hierarchy you imported.</li>
+          <li><strong>Format &amp; Resize:</strong> Choose JPEG, WEBP, or PNG and adjust dimensions or keep original resolution.</li>
         </ul>
       </div>
     </div>
   </div>
 
   <!-- CACHE BUSTER SCRIPT TAG -->
-  <script src="app.js?v=9"></script>
+  <script src="app.js?v=10"></script>
 </body>
 </html>

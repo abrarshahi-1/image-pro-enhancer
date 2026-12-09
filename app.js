@@ -1,12 +1,14 @@
+// Each item in imageQueue is { file: File, relativePath: string }
 let imageQueue = [];
 let imageStates = []; 
 let currentIdx = 0;
+let activeFolderFilter = '__ALL__';
 
 let currentImage = null; 
 let previewImage = null; 
 let previewScale = 1; 
 
-let applyMode = 'individual'; 
+let applyMode = 'individual'; // 'individual' | 'folder' | 'all'
 let currentZoom = 1;
 let isDragging = false;
 let startX, startY;
@@ -20,16 +22,40 @@ let tempCropPts = null;
 let isEyedropperMode = false; 
 
 let exportZipName = "BatchExport";
+let windowDragCounter = 0;
 
 const globalPreviewOutCanvas = document.createElement('canvas');
 
-// DEFAULT STATE (restored color channels)
-const defaultState = { deskewAngle: 0, brightness: 100, contrast: 100, saturation: 100, hue: 0, exposure: 0, temp: 0, tint: 0, sharpen: 0, cropPts: null, croppedCanvas: null, wbMultR: 1, wbMultG: 1, wbMultB: 1, wbAmount: 100, redChan: 0, greenChan: 0, blueChan: 0, pixelMathCanvas: null };
+const defaultState = {
+  deskewAngle: 0,
+  brightness: 100,
+  contrast: 100,
+  saturation: 100,
+  hue: 0,
+  exposure: 0,
+  temp: 0,
+  tint: 0,
+  sharpen: 0,
+  cropPts: null,
+  croppedCanvas: null,
+  wbMultR: 1,
+  wbMultG: 1,
+  wbMultB: 1,
+  wbAmount: 100,
+  redChan: 0,
+  greenChan: 0,
+  blueChan: 0,
+  pixelMathCanvas: null
+};
 
 const fileInput = document.getElementById('fileInput');
 const importBtn = document.getElementById('importBtn');
 const folderInput = document.getElementById('folderInput');
 const importFolderBtn = document.getElementById('importFolderBtn');
+const dropOverlay = document.getElementById('drop-overlay');
+const folderBar = document.getElementById('folder-bar');
+const folderPills = document.getElementById('folder-pills');
+const clearQueueBtn = document.getElementById('clearQueueBtn');
 const thumbnailStrip = document.getElementById('thumbnail-strip');
 const canvasContainer = document.getElementById('canvas-container');
 const canvas = document.getElementById('editorCanvas');
@@ -50,6 +76,10 @@ const noResize = document.getElementById('noResize');
 const widthRow = document.getElementById('widthRow');
 const heightRow = document.getElementById('heightRow');
 
+const modeIndividualBtn = document.getElementById('modeIndividualBtn');
+const modeFolderBtn = document.getElementById('modeFolderBtn');
+const modeAllBtn = document.getElementById('modeAllBtn');
+
 let renderRequested = false;
 let renderOverrideState = null;
 let renderForceCropView = false;
@@ -63,6 +93,51 @@ function requestRender(overrideState = null, forceCropView = false) {
       drawImage(renderOverrideState, renderForceCropView);
       renderRequested = false;
     });
+  }
+}
+
+function isImageFile(file) {
+  if (!file) return false;
+  if (file.type && file.type.startsWith('image/')) return true;
+  return /\.(jpe?g|png|webp|gif|bmp|tiff?)$/i.test(file.name);
+}
+
+function cloneStateForCopy(srcState) {
+  return {
+    ...srcState,
+    cropPts: srcState.cropPts ? srcState.cropPts.map(p => ({ x: p.x, y: p.y })) : null,
+    croppedCanvas: null,
+    pixelMathCanvas: null
+  };
+}
+
+function getTargetIndices() {
+  if (!imageQueue.length) return [];
+  if (applyMode === 'all') {
+    return imageQueue.map((_, idx) => idx);
+  }
+  if (applyMode === 'folder') {
+    const activePath = imageQueue[currentIdx].relativePath;
+    const indices = [];
+    for (let i = 0; i < imageQueue.length; i++) {
+      if (imageQueue[i].relativePath === activePath) indices.push(i);
+    }
+    return indices;
+  }
+  return [currentIdx];
+}
+
+function updateExportZipName() {
+  const topFolders = new Set();
+  for (const item of imageQueue) {
+    if (item.relativePath) {
+      topFolders.add(item.relativePath.split('/')[0]);
+    }
+  }
+  if (topFolders.size === 1) {
+    exportZipName = Array.from(topFolders)[0];
+  } else {
+    exportZipName = "BatchExport";
   }
 }
 
@@ -98,122 +173,317 @@ importBtn.addEventListener('click', () => fileInput.click());
 importFolderBtn.addEventListener('click', () => folderInput.click());
 
 fileInput.addEventListener('change', (e) => {
-  handleFileInput(e);
-  e.target.value = ''; 
-});
-folderInput.addEventListener('change', (e) => {
-  handleFileInput(e);
-  e.target.value = ''; 
-});
-
-function handleFileInput(e) {
-  const files = Array.from(e.target.files).filter(f => f.type.startsWith('image/'));
+  const files = Array.from(e.target.files).filter(isImageFile);
+  e.target.value = '';
   if (!files.length) return showToast("No image files found.");
-  
-  if (e.target.files.length > 0 && e.target.files[0].webkitRelativePath) {
-     const pathParts = e.target.files[0].webkitRelativePath.split('/');
-     exportZipName = pathParts[0] || "BatchExport";
-  } else {
-     exportZipName = "BatchExport";
+  const items = files.map(file => ({ file, relativePath: "" }));
+  appendLoadedItems(items);
+});
+
+folderInput.addEventListener('change', (e) => {
+  const files = Array.from(e.target.files).filter(isImageFile);
+  e.target.value = '';
+  if (!files.length) return showToast("No image files found in folder.");
+  const items = files.map(file => {
+    const rel = file.webkitRelativePath || "";
+    const lastSlash = rel.lastIndexOf('/');
+    const dirPath = lastSlash !== -1 ? rel.substring(0, lastSlash) : "";
+    return { file, relativePath: dirPath };
+  });
+  appendLoadedItems(items);
+});
+
+/* FULL-WINDOW DRAG & DROP (FILES, SINGLE FOLDER, MULTIPLE FOLDERS) */
+function isFileDrag(e) {
+  return e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+}
+
+window.addEventListener('dragenter', (e) => {
+  if (!isFileDrag(e)) return;
+  e.preventDefault();
+  windowDragCounter++;
+  dropOverlay.classList.add('visible');
+});
+
+window.addEventListener('dragover', (e) => {
+  if (!isFileDrag(e)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'copy';
+});
+
+window.addEventListener('dragleave', (e) => {
+  if (!isFileDrag(e)) return;
+  e.preventDefault();
+  windowDragCounter = Math.max(0, windowDragCounter - 1);
+  if (windowDragCounter === 0) {
+    dropOverlay.classList.remove('visible');
   }
-  
-  processLoadedFiles(files);
-}
+});
 
-function handleDragOver(e) { 
-  e.preventDefault(); e.stopPropagation(); 
-  e.currentTarget.classList.add('drag-over'); 
-}
-function handleDragLeave(e) { 
-  e.preventDefault(); e.stopPropagation(); 
-  e.currentTarget.classList.remove('drag-over'); 
-}
-
-importBtn.addEventListener('dragover', handleDragOver);
-importBtn.addEventListener('dragleave', handleDragLeave);
-importBtn.addEventListener('drop', (e) => {
-  e.preventDefault(); e.stopPropagation();
+window.addEventListener('drop', async (e) => {
+  if (!isFileDrag(e)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  windowDragCounter = 0;
+  dropOverlay.classList.remove('visible');
   importBtn.classList.remove('drag-over');
-  
-  if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-    exportZipName = "BatchExport";
-    const files = Array.from(e.dataTransfer.files).filter(f => f.type.startsWith('image/'));
-    if (!files.length) return showToast("No image files found.");
-    processLoadedFiles(files);
-  }
-});
-
-importFolderBtn.addEventListener('dragover', handleDragOver);
-importFolderBtn.addEventListener('dragleave', handleDragLeave);
-importFolderBtn.addEventListener('drop', async (e) => {
-  e.preventDefault(); e.stopPropagation();
   importFolderBtn.classList.remove('drag-over');
-  
-  let items = e.dataTransfer.items;
-  if (!items) return;
-  
-  let files = [];
-  let folderName = "BatchExport";
-  
-  showToast("Scanning folder...");
-  
-  for (let i = 0; i < items.length; i++) {
-      let item = items[i].webkitGetAsEntry();
-      if (item) {
-          if (item.isDirectory && folderName === "BatchExport") {
-            folderName = item.name;
-          }
-          await traverseFileTree(item, files);
-      }
-  }
-  
-  const validFiles = files.filter(f => f.type.startsWith('image/'));
-  if (!validFiles.length) return showToast("No image files found in folder.");
-  
-  exportZipName = folderName;
-  processLoadedFiles(validFiles);
+
+  await handleDroppedDataTransfer(e.dataTransfer);
 });
 
-function traverseFileTree(item, files) {
-  return new Promise((resolve) => {
-      if (item.isFile) {
-          item.file((file) => { files.push(file); resolve(); });
-      } else if (item.isDirectory) {
-          let dirReader = item.createReader();
-          let readAllEntries = () => {
-              dirReader.readEntries(async (entries) => {
-                  if (entries.length === 0) {
-                      resolve();
-                  } else {
-                      let promises = [];
-                      for (let i = 0; i < entries.length; i++) {
-                          promises.push(traverseFileTree(entries[i], files));
-                      }
-                      await Promise.all(promises);
-                      readAllEntries(); 
-                  }
-              });
-          };
-          readAllEntries();
-      } else {
-          resolve();
+async function handleDroppedDataTransfer(dataTransfer) {
+  const dtItems = dataTransfer.items;
+  const collected = [];
+
+  // Synchronously grab all FileSystemEntry objects before any await
+  const entries = [];
+  if (dtItems && dtItems.length > 0) {
+    for (let i = 0; i < dtItems.length; i++) {
+      if (dtItems[i].webkitGetAsEntry) {
+        const entry = dtItems[i].webkitGetAsEntry();
+        if (entry) entries.push(entry);
       }
+    }
+  }
+
+  if (entries.length > 0) {
+    showToast("Scanning dropped files/folders...");
+    for (const entry of entries) {
+      await traverseFileTree(entry, collected, "");
+    }
+  } else if (dataTransfer.files && dataTransfer.files.length > 0) {
+    const files = Array.from(dataTransfer.files).filter(isImageFile);
+    for (const file of files) {
+      collected.push({ file, relativePath: "" });
+    }
+  }
+
+  if (!collected.length) {
+    return showToast("No image files found.");
+  }
+
+  appendLoadedItems(collected);
+}
+
+function traverseFileTree(entry, collected, currentPath) {
+  return new Promise((resolve) => {
+    if (entry.isFile) {
+      entry.file(
+        (file) => {
+          if (isImageFile(file)) {
+            collected.push({ file, relativePath: currentPath });
+          }
+          resolve();
+        },
+        () => resolve()
+      );
+    } else if (entry.isDirectory) {
+      const nextPath = currentPath ? `${currentPath}/${entry.name}` : entry.name;
+      const dirReader = entry.createReader();
+      const allEntries = [];
+
+      const readBatch = () => {
+        dirReader.readEntries(
+          async (batch) => {
+            if (batch.length === 0) {
+              // Sort directory entries naturally so pages load in order
+              allEntries.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+              for (const child of allEntries) {
+                await traverseFileTree(child, collected, nextPath);
+              }
+              resolve();
+            } else {
+              allEntries.push(...batch);
+              readBatch();
+            }
+          },
+          () => resolve()
+        );
+      };
+      readBatch();
+    } else {
+      resolve();
+    }
   });
 }
 
-function processLoadedFiles(files) {
-  imageQueue = files;
-  imageStates = files.map(() => ({ ...defaultState }));
-  currentIdx = 0;
+function appendLoadedItems(newItems) {
+  // Natural sort by subfolder path, then filename
+  newItems.sort((a, b) => {
+    const pathCmp = a.relativePath.localeCompare(b.relativePath, undefined, { numeric: true, sensitivity: 'base' });
+    if (pathCmp !== 0) return pathCmp;
+    return a.file.name.localeCompare(b.file.name, undefined, { numeric: true, sensitivity: 'base' });
+  });
+
+  const wasEmpty = imageQueue.length === 0;
+  const firstNewIdx = imageQueue.length;
+
+  for (const item of newItems) {
+    imageQueue.push(item);
+    imageStates.push({ ...defaultState });
+  }
+
+  updateExportZipName();
+
+  if (wasEmpty) {
+    currentIdx = 0;
+    activeFolderFilter = '__ALL__';
+  } else {
+    // Keep current view unless a filter hides new items; jump to first new folder if user was viewing All
+    currentIdx = firstNewIdx;
+    if (activeFolderFilter !== '__ALL__' && activeFolderFilter !== newItems[0].relativePath) {
+      activeFolderFilter = newItems[0].relativePath;
+    }
+  }
+
+  buildFolderBar();
   buildThumbnails();
   loadActiveFile();
-  showToast("Files loaded successfully.");
+
+  const addedFolders = new Set(newItems.map(i => i.relativePath).filter(Boolean));
+  if (addedFolders.size > 0) {
+    showToast(`Added ${newItems.length} image(s) from ${addedFolders.size} folder(s). Total: ${imageQueue.length}`);
+  } else {
+    showToast(`Added ${newItems.length} image(s). Total: ${imageQueue.length}`);
+  }
 }
+
+clearQueueBtn.addEventListener('click', () => {
+  imageQueue = [];
+  imageStates = [];
+  currentIdx = 0;
+  activeFolderFilter = '__ALL__';
+  currentImage = null;
+  previewImage = null;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  thumbnailStrip.innerHTML = '';
+  folderPills.innerHTML = '';
+  folderBar.classList.remove('visible');
+  progressText.innerText = "No images loaded";
+  exportZipName = "BatchExport";
+  showToast("Queue cleared.");
+});
 
 function showToast(message) {
   notification.innerText = message;
   notification.style.display = 'block';
-  setTimeout(() => { notification.style.display = 'none'; }, 2500);
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => { notification.style.display = 'none'; }, 2800);
+}
+
+function getFolderSummary() {
+  const map = new Map();
+  for (let i = 0; i < imageQueue.length; i++) {
+    const key = imageQueue[i].relativePath;
+    if (!map.has(key)) {
+      map.set(key, { path: key, count: 0, firstIdx: i });
+    }
+    map.get(key).count++;
+  }
+  return Array.from(map.values());
+}
+
+function buildFolderBar() {
+  if (imageQueue.length === 0) {
+    folderBar.classList.remove('visible');
+    folderPills.innerHTML = '';
+    return;
+  }
+
+  const folders = getFolderSummary();
+  if (activeFolderFilter !== '__ALL__' && !folders.some(f => f.path === activeFolderFilter)) {
+    activeFolderFilter = '__ALL__';
+  }
+
+  folderBar.classList.add('visible');
+  folderPills.innerHTML = '';
+
+  // "All" pill
+  const allPill = document.createElement('div');
+  allPill.className = 'folder-pill' + (activeFolderFilter === '__ALL__' ? ' active' : '');
+  allPill.textContent = `All (${imageQueue.length})`;
+  allPill.addEventListener('click', () => {
+    activeFolderFilter = '__ALL__';
+    buildFolderBar();
+    buildThumbnails();
+  });
+  folderPills.appendChild(allPill);
+
+  // Individual folder/subfolder pills
+  for (const folder of folders) {
+    const pill = document.createElement('div');
+    pill.className = 'folder-pill' + (activeFolderFilter === folder.path ? ' active' : '');
+    const label = folder.path ? `📁 ${folder.path} (${folder.count})` : `📄 Loose Files (${folder.count})`;
+    pill.title = folder.path || "Loose Files";
+
+    const textSpan = document.createElement('span');
+    textSpan.textContent = label;
+    pill.appendChild(textSpan);
+
+    const removeFolderBtn = document.createElement('span');
+    removeFolderBtn.className = 'folder-pill-remove';
+    removeFolderBtn.title = "Remove this folder";
+    removeFolderBtn.textContent = '✕';
+    removeFolderBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      removeFolder(folder.path);
+    });
+    pill.appendChild(removeFolderBtn);
+
+    pill.addEventListener('click', () => {
+      activeFolderFilter = folder.path;
+      if (imageQueue[currentIdx] && imageQueue[currentIdx].relativePath !== folder.path) {
+        currentIdx = folder.firstIdx;
+        loadActiveFile();
+      }
+      buildFolderBar();
+      buildThumbnails();
+    });
+
+    folderPills.appendChild(pill);
+  }
+}
+
+function removeFolder(folderPath) {
+  const newQueue = [];
+  const newStates = [];
+  let newCurrentIdx = -1;
+
+  for (let i = 0; i < imageQueue.length; i++) {
+    if (imageQueue[i].relativePath !== folderPath) {
+      if (i === currentIdx) newCurrentIdx = newQueue.length;
+      newQueue.push(imageQueue[i]);
+      newStates.push(imageStates[i]);
+    }
+  }
+
+  imageQueue = newQueue;
+  imageStates = newStates;
+
+  if (imageQueue.length === 0) {
+    currentImage = null;
+    previewImage = null;
+    currentIdx = 0;
+    activeFolderFilter = '__ALL__';
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    thumbnailStrip.innerHTML = '';
+    folderPills.innerHTML = '';
+    folderBar.classList.remove('visible');
+    progressText.innerText = "No images loaded";
+    exportZipName = "BatchExport";
+    showToast("Queue is empty.");
+    return;
+  }
+
+  if (activeFolderFilter === folderPath) activeFolderFilter = '__ALL__';
+  currentIdx = newCurrentIdx !== -1 ? newCurrentIdx : Math.min(currentIdx, imageQueue.length - 1);
+
+  updateExportZipName();
+  buildFolderBar();
+  buildThumbnails();
+  loadActiveFile();
+  showToast(`Removed folder: ${folderPath || "Loose Files"}`);
 }
 
 function removeImage(index) {
@@ -222,8 +492,11 @@ function removeImage(index) {
   
   if (imageQueue.length === 0) {
     currentImage = null; previewImage = null; currentIdx = 0;
+    activeFolderFilter = '__ALL__';
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     thumbnailStrip.innerHTML = '';
+    folderPills.innerHTML = '';
+    folderBar.classList.remove('visible');
     progressText.innerText = "No images loaded";
     exportZipName = "BatchExport";
     showToast("Queue is empty.");
@@ -233,17 +506,27 @@ function removeImage(index) {
   if (index < currentIdx) currentIdx--;
   else if (index === currentIdx && currentIdx >= imageQueue.length) currentIdx = imageQueue.length - 1;
   
+  updateExportZipName();
+  buildFolderBar();
   buildThumbnails();
   loadActiveFile();
 }
 
 async function buildThumbnails() {
   thumbnailStrip.innerHTML = '';
-  
+  const visibleIndices = [];
+
   for (let i = 0; i < imageQueue.length; i++) {
+    if (activeFolderFilter !== '__ALL__' && imageQueue[i].relativePath !== activeFolderFilter) {
+      continue;
+    }
+    visibleIndices.push(i);
+
+    const item = imageQueue[i];
     const div = document.createElement('div');
     div.className = 'thumb-box' + (i === currentIdx ? ' active' : '');
     div.id = `thumb-${i}`;
+    div.title = item.relativePath ? `${item.relativePath}/${item.file.name}` : item.file.name;
     
     div.addEventListener('click', () => {
       if (i === currentIdx) return;
@@ -255,8 +538,9 @@ async function buildThumbnails() {
     thumbnailStrip.appendChild(div);
   }
 
-  for (let i = 0; i < imageQueue.length; i++) {
-    const thumbURL = await generateMiniThumb(imageQueue[i]);
+  for (const i of visibleIndices) {
+    if (!imageQueue[i]) continue;
+    const thumbURL = await generateMiniThumb(imageQueue[i].file);
     const div = document.getElementById(`thumb-${i}`);
     if (div) {
       div.innerHTML = ''; 
@@ -287,24 +571,29 @@ function generateMiniThumb(file) {
       const pCan = document.createElement('canvas');
       const size = 120;
       const scale = Math.min(size / img.width, size / img.height);
-      pCan.width = img.width * scale;
-      pCan.height = img.height * scale;
+      pCan.width = Math.max(1, Math.round(img.width * scale));
+      pCan.height = Math.max(1, Math.round(img.height * scale));
       pCan.getContext('2d').drawImage(img, 0, 0, pCan.width, pCan.height);
       URL.revokeObjectURL(url);
       resolve(pCan.toDataURL('image/webp', 0.6));
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve('');
     };
     img.src = url;
   });
 }
 
 function loadActiveFile() {
-  if (currentIdx >= imageQueue.length) return;
+  if (currentIdx >= imageQueue.length || !imageQueue.length) return;
   
   imageStates.forEach((s, i) => { 
     if (i !== currentIdx) { s.croppedCanvas = null; s.pixelMathCanvas = null; } 
   });
 
-  const file = imageQueue[currentIdx];
+  const item = imageQueue[currentIdx];
+  const file = item.file;
   const url = URL.createObjectURL(file);
   
   currentImage = new Image();
@@ -323,7 +612,8 @@ function loadActiveFile() {
     
     previewImage = new Image();
     previewImage.onload = () => {
-      progressText.innerText = `Image ${currentIdx + 1} of ${imageQueue.length} — ${file.name}`;
+      const folderPrefix = item.relativePath ? `[${item.relativePath}] ` : '';
+      progressText.innerText = `${folderPrefix}Image ${currentIdx + 1} of ${imageQueue.length} — ${file.name}`;
       syncUIWithState(); resetView(); requestRender();
       URL.revokeObjectURL(url); 
     };
@@ -332,26 +622,38 @@ function loadActiveFile() {
   currentImage.src = url;
 }
 
-document.getElementById('modeIndividualBtn').addEventListener('click', (e) => {
-  applyMode = 'individual'; 
-  e.target.classList.add('active-btn');
-  document.getElementById('modeAllBtn').classList.remove('active-btn');
-  showToast("Applying adjustments to this image only.");
-});
+function setApplyMode(mode) {
+  applyMode = mode;
+  modeIndividualBtn.classList.toggle('active-btn', mode === 'individual');
+  modeFolderBtn.classList.toggle('active-btn', mode === 'folder');
+  modeAllBtn.classList.toggle('active-btn', mode === 'all');
 
-document.getElementById('modeAllBtn').addEventListener('click', (e) => {
-  applyMode = 'all'; 
-  e.target.classList.add('active-btn');
-  document.getElementById('modeIndividualBtn').classList.remove('active-btn');
-  
-  const currentState = { ...imageStates[currentIdx] };
-  imageStates = imageStates.map(() => ({ ...currentState }));
-  showToast("State synchronized across all images.");
-});
+  if (!imageQueue.length) return;
 
+  if (mode === 'individual') {
+    showToast("Applying adjustments to active image only.");
+  } else if (mode === 'folder') {
+    const currentState = imageStates[currentIdx];
+    const indices = getTargetIndices();
+    for (const idx of indices) {
+      if (idx !== currentIdx) imageStates[idx] = cloneStateForCopy(currentState);
+    }
+    const folderLabel = imageQueue[currentIdx].relativePath || "Loose Files";
+    showToast(`Synchronized settings across folder: ${folderLabel}`);
+  } else if (mode === 'all') {
+    const currentState = imageStates[currentIdx];
+    for (let i = 0; i < imageStates.length; i++) {
+      if (i !== currentIdx) imageStates[i] = cloneStateForCopy(currentState);
+    }
+    showToast("Settings synchronized across all images.");
+  }
+}
+
+modeIndividualBtn.addEventListener('click', () => setApplyMode('individual'));
+modeFolderBtn.addEventListener('click', () => setApplyMode('folder'));
+modeAllBtn.addEventListener('click', () => setApplyMode('all'));
 
 function applyPixelMath(sourceImg, state, cacheCanvas) {
-  // Check if any color channel manipulation is active
   if (state.wbAmount === 0 && state.sharpen === 0 && state.redChan === 0 && state.greenChan === 0 && state.blueChan === 0) return sourceImg; 
   
   let out = cacheCanvas;
@@ -451,10 +753,9 @@ document.getElementById('awbBtn').addEventListener('click', () => {
 
   const mR = avgGray / (r/count); const mG = avgGray / (g/count); const mB = avgGray / (b/count);
 
-  if (applyMode === 'all') {
-    imageStates.forEach(s => { s.wbMultR = mR; s.wbMultG = mG; s.wbMultB = mB; s.pixelMathCanvas = null; });
-  } else {
-    imageStates[currentIdx].wbMultR = mR; imageStates[currentIdx].wbMultG = mG; imageStates[currentIdx].wbMultB = mB; imageStates[currentIdx].pixelMathCanvas = null;
+  for (const idx of getTargetIndices()) {
+    const s = imageStates[idx];
+    s.wbMultR = mR; s.wbMultG = mG; s.wbMultB = mB; s.pixelMathCanvas = null;
   }
   requestRender();
   showToast("Auto White Balance calculated.");
@@ -479,13 +780,8 @@ eyedropperBtn.addEventListener('click', () => {
 
 document.getElementById('resetWbBtn').addEventListener('click', () => {
   if (!previewImage) return;
-  if (applyMode === 'all') {
-    imageStates.forEach(state => { 
-      state.wbMultR = 1; state.wbMultG = 1; state.wbMultB = 1; state.wbAmount = 100; 
-      state.pixelMathCanvas = null; 
-    });
-  } else {
-    const state = imageStates[currentIdx];
+  for (const idx of getTargetIndices()) {
+    const state = imageStates[idx];
     state.wbMultR = 1; state.wbMultG = 1; state.wbMultB = 1; state.wbAmount = 100; 
     state.pixelMathCanvas = null;
   }
@@ -552,11 +848,11 @@ cropBtn.addEventListener('click', () => {
     eyedropperBtn.innerText = 'Pick White';
   } else {
     if (tempCropPts) {
-      const savedPts = tempCropPts.map(p => ({x: p.x, y: p.y}));
-      if (applyMode === 'all') {
-        imageStates.forEach(state => { state.cropPts = savedPts; state.croppedCanvas = null; state.pixelMathCanvas = null; });
-      } else {
-        imageStates[currentIdx].cropPts = savedPts; imageStates[currentIdx].croppedCanvas = null; imageStates[currentIdx].pixelMathCanvas = null;
+      for (const idx of getTargetIndices()) {
+        const state = imageStates[idx];
+        state.cropPts = tempCropPts.map(p => ({x: p.x, y: p.y}));
+        state.croppedCanvas = null;
+        state.pixelMathCanvas = null;
       }
       showToast("Perspective crop applied.");
     }
@@ -573,10 +869,9 @@ clearCropBtn.addEventListener('click', () => {
   cropBtn.classList.remove('active-btn');
   cropBtn.innerText = 'Perspective Crop';
   canvasContainer.style.cursor = 'grab';
-  if (applyMode === 'all') {
-    imageStates.forEach(s => { s.cropPts = null; s.croppedCanvas = null; s.pixelMathCanvas = null; });
-  } else {
-    imageStates[currentIdx].cropPts = null; imageStates[currentIdx].croppedCanvas = null; imageStates[currentIdx].pixelMathCanvas = null;
+  for (const idx of getTargetIndices()) {
+    const s = imageStates[idx];
+    s.cropPts = null; s.croppedCanvas = null; s.pixelMathCanvas = null;
   }
   syncUIWithState(); requestRender(); showToast("Crop cleared.");
 });
@@ -619,15 +914,13 @@ canvasContainer.addEventListener('mousedown', (e) => {
      const avgB = bSum / count;
      
      if (avgR > 10 && avgG > 10 && avgB > 10) { 
-        // 240 true-white targeting algorithm restored
         const mR = Math.min(5, 240 / avgR); 
         const mG = Math.min(5, 240 / avgG); 
         const mB = Math.min(5, 240 / avgB);
         
-        if (applyMode === 'all') {
-          imageStates.forEach(s => { s.wbMultR = mR; s.wbMultG = mG; s.wbMultB = mB; s.pixelMathCanvas = null; });
-        } else {
-          imageStates[currentIdx].wbMultR = mR; imageStates[currentIdx].wbMultG = mG; imageStates[currentIdx].wbMultB = mB; imageStates[currentIdx].pixelMathCanvas = null;
+        for (const idx of getTargetIndices()) {
+          const s = imageStates[idx];
+          s.wbMultR = mR; s.wbMultG = mG; s.wbMultB = mB; s.pixelMathCanvas = null;
         }
         showToast("White point defined (5x5 avg).");
      } else {
@@ -683,6 +976,7 @@ window.addEventListener('mouseup', () => {
 
 function syncUIWithState() {
   const state = imageStates[currentIdx];
+  if (!state) return;
   const setVal = (id, valId, val) => { const el = document.getElementById(id); if(el) { el.value = val; document.getElementById(valId).innerText = val; }};
   
   setVal('deskewRange', 'deskewVal', state.deskewAngle); 
@@ -693,7 +987,6 @@ function syncUIWithState() {
   setVal('sharpen', 'sharpenVal', state.sharpen);
   setVal('wbAmountRange', 'wbAmountVal', state.wbAmount); 
   
-  // Sync the color channel sliders
   setVal('redChanRange', 'redChanVal', state.redChan);
   setVal('greenChanRange', 'greenChanVal', state.greenChan);
   setVal('blueChanRange', 'blueChanVal', state.blueChan);
@@ -708,19 +1001,12 @@ function syncUIWithState() {
 const bindInput = (id, valId, stateKey) => {
   const inputEl = document.getElementById(id); if (!inputEl) return;
   inputEl.addEventListener('input', (e) => {
+    if (!imageQueue.length) return;
     const val = parseFloat(e.target.value); document.getElementById(valId).innerText = val;
-    if (applyMode === 'all') {
-      imageStates.forEach(state => {
-        state[stateKey] = val;
-        if (stateKey === 'wbAmount' || stateKey === 'sharpen' || stateKey === 'redChan' || stateKey === 'greenChan' || stateKey === 'blueChan') {
-            state.pixelMathCanvas = null;
-        }
-      });
-    } else {
-      imageStates[currentIdx][stateKey] = val; 
-      if (stateKey === 'wbAmount' || stateKey === 'sharpen' || stateKey === 'redChan' || stateKey === 'greenChan' || stateKey === 'blueChan') {
-          imageStates[currentIdx].pixelMathCanvas = null;
-      }
+    const invalidatePixelCache = (stateKey === 'wbAmount' || stateKey === 'sharpen' || stateKey === 'redChan' || stateKey === 'greenChan' || stateKey === 'blueChan');
+    for (const idx of getTargetIndices()) {
+      imageStates[idx][stateKey] = val;
+      if (invalidatePixelCache) imageStates[idx].pixelMathCanvas = null;
     }
     requestRender();
   });
@@ -732,8 +1018,6 @@ bindInput('saturation', 'satVal', 'saturation'); bindInput('hue', 'hueVal', 'hue
 bindInput('exposure', 'expVal', 'exposure'); bindInput('temp', 'tempVal', 'temp'); bindInput('tint', 'tintVal', 'tint');
 bindInput('sharpen', 'sharpenVal', 'sharpen');
 bindInput('wbAmountRange', 'wbAmountVal', 'wbAmount');
-
-// Bind RGB channel sliders
 bindInput('redChanRange', 'redChanVal', 'redChan');
 bindInput('greenChanRange', 'greenChanVal', 'greenChan');
 bindInput('blueChanRange', 'blueChanVal', 'blueChan');
@@ -775,36 +1059,35 @@ document.getElementById('deskewBtn').addEventListener('click', () => {
     if (variance > highestVariance) { highestVariance = variance; optimalAngle = angle; }
   }
 
-  if (applyMode === 'all') imageStates.forEach(state => state.deskewAngle = -optimalAngle);
-  else imageStates[currentIdx].deskewAngle = -optimalAngle; 
+  for (const idx of getTargetIndices()) {
+    imageStates[idx].deskewAngle = -optimalAngle;
+  }
   syncUIWithState(); requestRender(); showToast("Auto-Deskew applied.");
 });
 
 document.getElementById('autoLightBtn').addEventListener('click', () => {
   if (!previewImage) return;
-  if (applyMode === 'all') imageStates.forEach(state => { state.brightness = 110; state.contrast = 118; state.exposure = 10; });
-  else { imageStates[currentIdx].brightness = 110; imageStates[currentIdx].contrast = 118; imageStates[currentIdx].exposure = 10; }
+  for (const idx of getTargetIndices()) {
+    imageStates[idx].brightness = 110;
+    imageStates[idx].contrast = 118;
+    imageStates[idx].exposure = 10;
+  }
   syncUIWithState(); requestRender(); showToast("Auto-Levels applied.");
 });
 
 document.getElementById('autoSharpenBtn').addEventListener('click', () => {
   if (!previewImage) return;
-  if (applyMode === 'all') imageStates.forEach(state => { state.sharpen = 25; state.pixelMathCanvas = null; });
-  else { imageStates[currentIdx].sharpen = 25; imageStates[currentIdx].pixelMathCanvas = null; }
+  for (const idx of getTargetIndices()) {
+    imageStates[idx].sharpen = 25;
+    imageStates[idx].pixelMathCanvas = null;
+  }
   syncUIWithState(); requestRender(); showToast("Auto-Sharpen applied (25%).");
 });
 
 document.getElementById('resetBtn').addEventListener('click', () => {
   if (!previewImage) return;
-  if (applyMode === 'all') {
-    imageStates.forEach(state => { 
-      state.brightness = 100; state.contrast = 100; state.saturation = 100; 
-      state.hue = 0; state.exposure = 0; state.temp = 0; state.tint = 0; state.sharpen = 0;
-      state.redChan = 0; state.greenChan = 0; state.blueChan = 0;
-      state.pixelMathCanvas = null; 
-    });
-  } else {
-    const state = imageStates[currentIdx];
+  for (const idx of getTargetIndices()) {
+    const state = imageStates[idx];
     state.brightness = 100; state.contrast = 100; state.saturation = 100; 
     state.hue = 0; state.exposure = 0; state.temp = 0; state.tint = 0; state.sharpen = 0;
     state.redChan = 0; state.greenChan = 0; state.blueChan = 0;
@@ -915,9 +1198,11 @@ function drawImage(overrideState = null, forceCropView = false) {
 document.getElementById('downloadBtn').addEventListener('click', async () => {
   if (!imageQueue || imageQueue.length === 0) return showToast("Queue empty.");
 
-  showToast(`Exporting ${imageQueue.length} files...`);
+  const totalCount = imageQueue.length;
+  showToast(`Exporting ${totalCount} files...`);
   
   const zip = new JSZip(); 
+  const usedPaths = new Set();
   const activeFormat = document.querySelector('input[name="format"]:checked').value;
   const extension = activeFormat.split('/')[1];
   const qVal = parseFloat(document.getElementById('quality').value) / 100;
@@ -926,7 +1211,10 @@ document.getElementById('downloadBtn').addEventListener('click', async () => {
   const isNoResize = noResize.checked;
   const inputW = parseFloat(resizeWidth.value); const inputH = parseFloat(resizeHeight.value);
 
-  for (let i = 0; i < imageQueue.length; i++) {
+  for (let i = 0; i < totalCount; i++) {
+    progressText.innerText = `Exporting ${i + 1} of ${totalCount}...`;
+    const item = imageQueue[i];
+
     await new Promise((resolve) => {
       const reader = new FileReader();
       reader.onload = (event) => {
@@ -951,30 +1239,48 @@ document.getElementById('downloadBtn').addEventListener('click', async () => {
           const dataURL = exportCanvas.toDataURL(activeFormat, qVal);
           const base64Data = dataURL.split(',')[1];
           
-          const fName = imageQueue[i].name;
+          const fName = item.file.name;
           const lastDotIdx = fName.lastIndexOf('.');
           const originalName = lastDotIdx !== -1 ? fName.substring(0, lastDotIdx) : fName;
           
-          zip.file(`enhanced_${originalName}.${extension}`, base64Data, {base64: true});
+          // Preserve exact folder/subfolder hierarchy inside the ZIP
+          const baseZipPath = item.relativePath
+            ? `${item.relativePath}/${originalName}.${extension}`
+            : `${originalName}.${extension}`;
+
+          let finalZipPath = baseZipPath;
+          let dupCounter = 1;
+          while (usedPaths.has(finalZipPath)) {
+            finalZipPath = item.relativePath
+              ? `${item.relativePath}/${originalName}_${dupCounter}.${extension}`
+              : `${originalName}_${dupCounter}.${extension}`;
+            dupCounter++;
+          }
+          usedPaths.add(finalZipPath);
+
+          zip.file(finalZipPath, base64Data, { base64: true });
           resolve();
         };
+        tempImg.onerror = () => resolve();
         tempImg.src = event.target.result;
       };
-      reader.readAsDataURL(imageQueue[i]);
+      reader.onerror = () => resolve();
+      reader.readAsDataURL(item.file);
     });
   }
 
+  const activeItem = imageQueue[currentIdx];
+  const folderPrefix = activeItem.relativePath ? `[${activeItem.relativePath}] ` : '';
+  progressText.innerText = `${folderPrefix}Image ${currentIdx + 1} of ${imageQueue.length} — ${activeItem.file.name}`;
   requestRender();
   showToast("Finalizing archive...");
   
-  zip.generateAsync({type:"blob"}).then(function(content) {
+  zip.generateAsync({ type: "blob" }).then(function(content) {
       const dlLink = document.createElement('a');
-      
       dlLink.download = `${exportZipName}.zip`;
-      
       dlLink.href = URL.createObjectURL(content);
       document.body.appendChild(dlLink); dlLink.click(); document.body.removeChild(dlLink);
-      showToast(`Export complete.`);
+      showToast("Export complete.");
   });
 });
 
@@ -1039,14 +1345,9 @@ loadPresetBtn.addEventListener('click', () => {
   
   const preset = JSON.parse(saved);
   
-  if (applyMode === 'all') {
-    imageStates.forEach(state => {
-      Object.assign(state, preset);
-      state.pixelMathCanvas = null; 
-    });
-  } else {
-    Object.assign(imageStates[currentIdx], preset);
-    imageStates[currentIdx].pixelMathCanvas = null;
+  for (const idx of getTargetIndices()) {
+    Object.assign(imageStates[idx], preset);
+    imageStates[idx].pixelMathCanvas = null;
   }
   
   syncUIWithState();
