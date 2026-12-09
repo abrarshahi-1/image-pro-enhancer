@@ -41,7 +41,6 @@
   <!-- Load JSZip from public CDN for web deployment -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
   <style>
-    /* NEW UI THEME: PDF Nudge Shifter Aesthetic */
     :root {
       --bg-app: #eaedf2;          
       --bg-header: #c1dcb3;       
@@ -50,7 +49,6 @@
       --text-main: #000000;        
       --text-muted: #555555;       
       
-      /* Button Theme Colors */
       --btn-green: #a9d3a4;          
       --btn-blue: #bedefe;   
       --btn-red: #ffcaca;
@@ -99,7 +97,7 @@
     /* MIDDLE: WORKSPACE */
     #workspace { flex: 1; display: flex; flex-direction: column; position: relative; height: 100%; background: var(--bg-app); min-width: 0; }
     
-    #top-bar { height: 50px; border-bottom: 1px solid var(--border-color); display: flex; align-items: center; justify-content: space-between; padding: 0 20px; background: var(--bg-header); }
+    #top-bar { height: 50px; flex-shrink: 0; border-bottom: 1px solid var(--border-color); display: flex; align-items: center; justify-content: space-between; padding: 0 20px; background: var(--bg-header); }
     
     .title-wrap { display: flex; align-items: center; gap: 12px; }
     .logo { font-size: 18px; font-weight: 700; color: var(--text-main); margin: 0; letter-spacing: 0px; }
@@ -111,12 +109,13 @@
     #zoom-controls button:hover { opacity: 0.7; }
     #zoomReadout { font-size: 12px; font-weight: 600; min-width: 45px; text-align: center; color: var(--text-main); user-select: none; font-variant-numeric: tabular-nums; }
 
-    #canvas-container { flex: 1; display: flex; justify-content: center; align-items: center; padding: 30px; overflow: hidden; cursor: grab; background-image: radial-gradient(#d6d9df 1px, transparent 1px); background-size: 24px 24px; position: relative; }
+    #canvas-container { flex: 1; min-height: 0; display: flex; justify-content: center; align-items: center; padding: 30px; overflow: hidden; cursor: grab; background-image: radial-gradient(#d6d9df 1px, transparent 1px); background-size: 24px 24px; position: relative; }
     canvas { max-width: 100%; max-height: 100%; box-shadow: 0 10px 40px rgba(0,0,0,0.1); background: #fff; transform-origin: center center; border: 1px solid var(--border-color); }
 
     /* SUBFOLDER NAVIGATION BAR */
     #folder-bar {
       display: none;
+      flex-shrink: 0;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
@@ -184,7 +183,7 @@
     }
     #clearQueueBtn:hover { filter: brightness(0.95); }
 
-    #thumbnail-strip { height: 100px; background: var(--bg-app); border-top: 1px solid var(--border-color); display: flex; overflow-x: auto; padding: 12px 24px; gap: 12px; box-shadow: inset 0 4px 6px -1px rgba(0,0,0,0.02); z-index: 5; }
+    #thumbnail-strip { height: 100px; flex-shrink: 0; background: var(--bg-app); border-top: 1px solid var(--border-color); display: flex; overflow-x: auto; padding: 12px 24px; gap: 12px; box-shadow: inset 0 4px 6px -1px rgba(0,0,0,0.02); z-index: 5; }
     #thumbnail-strip::-webkit-scrollbar { height: 6px; }
     #thumbnail-strip::-webkit-scrollbar-thumb { background: #bdc1c6; border-radius: 3px; }
     
@@ -330,7 +329,7 @@
           <button id="importFolderBtn" class="btn import-btn" style="flex:1;" title="Click or Drop Folders Anywhere">Add Folder</button>
         </div>
         <input type="file" id="fileInput" multiple accept="image/*" style="display:none;" aria-hidden="true">
-        <input type="file" id="folderInput" webkitdirectory directory multiple accept="image/*" style="display:none;" aria-hidden="true">
+        <input type="file" id="folderInput" webkitdirectory directory multiple style="display:none;" aria-hidden="true">
       </div>
     </div>
 
@@ -443,6 +442,14 @@
       <!-- DATA CARD: EXPORT -->
       <div class="card">
         <h3>Export Settings</h3>
+        <div class="label-row"><span>Export Mode</span></div>
+        <div class="toggle-group">
+          <input type="radio" id="exportModeBatch" name="exportMode" value="batch" checked>
+          <label for="exportModeBatch">Batch (ZIP)</label>
+          <input type="radio" id="exportModeSingle" name="exportMode" value="single">
+          <label for="exportModeSingle">Single Image</label>
+        </div>
+        <div class="label-row"><span>Format</span></div>
         <div class="toggle-group">
           <input type="radio" id="jpeg" name="format" value="image/jpeg">
           <label for="jpeg">JPEG</label>
@@ -532,16 +539,16 @@
           <li><strong>Manual Sliders:</strong> Fine-tune Sharpen, Brightness, Contrast, Saturation, Exposure, Temperature, and Tint.</li>
         </ul>
 
-        <h3>6. Exporting the Batch</h3>
+        <h3>6. Exporting</h3>
         <ul>
-          <li><strong>Exact Folder Structure:</strong> All processed images are automatically zipped into the exact same folder and subfolder hierarchy you imported.</li>
-          <li><strong>Format &amp; Resize:</strong> Choose JPEG, WEBP, or PNG and adjust dimensions or keep original resolution.</li>
+          <li><strong>Batch (ZIP):</strong> Processes every queued image and preserves the exact folder and subfolder hierarchy inside the downloaded ZIP.</li>
+          <li><strong>Single Image:</strong> Downloads only the currently active image directly in your chosen format and resolution without creating a ZIP archive.</li>
         </ul>
       </div>
     </div>
   </div>
 
   <!-- CACHE BUSTER SCRIPT TAG -->
-  <script src="app.js?v=11"></script>
+  <script src="app.js?v=13"></script>
 </body>
 </html>
